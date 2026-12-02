@@ -104,7 +104,47 @@ const noNet = dashFiles.every((f) => {
 check('dashboard names no http(s) address', noNet, '');
 const data = readFileSync(join(out, 'data.js'), 'utf8');
 const radarData = JSON.parse(data.replace(/^window\.RADAR=/, '').replace(/;\s*$/, ''));
-check('data.js rows match board', radarData.rows.length === rows.length && radarData.live.length === 24, `${radarData.rows.length} board rows, ${radarData.live.length} live`);
+const liveExpected = snap.protocols.filter((x) => !(x.mcap_usd === null && x.gecko_id === null && x.symbol === null) && x.category !== 'CEX' && x.mcap_usd > 0 && x.tvl_usd > 0).length;
+check('data.js rows match board', radarData.rows.length === rows.length && radarData.live.length === liveExpected, `${radarData.rows.length} board rows, ${radarData.live.length} live peers`);
+check('data.js live count matches snapshot peers', radarData.live_size === liveExpected, `${radarData.live_size} live`);
+
+// --- radar-3 completeness, specificity and movement gates ---
+const EXC = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
+const VER = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
+const WRAP = /\b(wrapped|staked|staking)\b/i;
+const isPre = (x) => x.mcap_usd === null && x.gecko_id === null && x.symbol === null;
+const rankable = snap.protocols.filter((x) => isPre(x) && !EXC.has(x.category ?? '') && !VER.test(x.name) && !WRAP.test(x.name));
+const expectedBoard = new Set([...snap.watchlist, ...rankable.map((x) => x.slug)]);
+check('board is complete: watchlist + every rankable pre-token protocol', rows.length === expectedBoard.size && rows.every((r) => expectedBoard.has(r.slug)), `${rows.length} rows, expected ${expectedBoard.size}`);
+const preTotal = snap.protocols.filter(isPre).length;
+const excludedSum = (radarData.excluded ?? []).reduce((s, b) => s + b.count, 0);
+check('coverage accounting sums to pre-token total', radarData.pretoken_total === preTotal && rows.length + excludedSum === preTotal, `${rows.length} ranked + ${excludedSum} set aside = ${preTotal}`);
+const tvlOrder = [...rows].sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
+const tvlBad = tvlOrder.filter((r, i) => r.tvl_rank !== i + 1 || r.rank_delta !== r.tvl_rank - r.rank);
+check('tvl_rank and rank_delta consistent', tvlBad.length === 0, tvlBad.length ? `bad: ${tvlBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows`);
+const catBad = rows.filter((r) => {
+  const peers = rows.filter((x) => (x.category ?? 'Other') === (r.category ?? 'Other'));
+  return r.category_size !== peers.length || r.category_rank !== peers.filter((x) => x.rank < r.rank).length + 1;
+});
+check('category rank/size consistent', catBad.length === 0, catBad.length ? `bad: ${catBad.slice(0, 3).map((r) => r.slug).join(', ')}` : '');
+const bandBad = rows.filter((r) => {
+  const n = r.model.peer_n;
+  const want = n >= 8 ? [0.5, 1.6] : n >= 3 ? [0.4, 1.8] : n >= 1 ? [0.3, 2.2] : [0.25, 2.5];
+  return r.predicted_mcap_low_usd !== Math.round(r.predicted_mcap_usd * want[0]) || r.predicted_mcap_high_usd !== Math.round(r.predicted_mcap_usd * want[1]);
+});
+check('predicted band widens as peer evidence thins', bandBad.length === 0, bandBad.length ? `bad: ${bandBad.slice(0, 3).map((r) => r.slug).join(', ')}` : 'tiers 8+/3-7/1-2/0 peers');
+const specBad = rows.filter((r) => !(r.evidence_chain.length >= 5) || !(r.risks.length >= 2 && r.risks.length <= 4) || r.risks.some((x) => x.length < 40) || !r.driver_tag || r.driver_tag.length > 40);
+check('every row: 5+ specific reasons, 2-4 risks, driver tag', specBad.length === 0, specBad.length ? `bad: ${specBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows`);
+check('evidence chains are all distinct', new Set(rows.map((r) => r.evidence_chain.join('|'))).size === rows.length, `${new Set(rows.map((r) => r.evidence_chain.join('|'))).size} distinct`);
+const sensBad = rows.filter((r) => !(r.sensitivity.growth_up_rank >= 1 && r.sensitivity.growth_up_rank <= rows.length && r.sensitivity.growth_down_rank >= 1 && r.sensitivity.growth_down_rank <= rows.length) || r.sensitivity.growth_up_rank > r.rank || r.sensitivity.growth_down_rank < r.rank);
+check('sensitivity ranks in range and monotone', sensBad.length === 0, sensBad.length ? `bad: ${sensBad.slice(0, 3).map((r) => r.slug).join(', ')}` : '');
+const peerBad = rows.filter((r) => r.peers.some((pe) => {
+  const src = snapBySlug.get(pe.slug);
+  return !src || src.category !== r.category || Math.abs(pe.mcap_tvl - Math.round((src.mcap_usd / src.tvl_usd) * 1e4) / 1e4) > 0.00011;
+}));
+check('named peers match snapshot live ratios', peerBad.length === 0, peerBad.length ? `bad: ${peerBad.slice(0, 3).map((r) => r.slug).join(', ')}` : '');
+const breakBad = rows.filter((r) => r.farm_plan.break_even_airdrop_usd !== r.farm_plan.total_cost_usd);
+check('break-even airdrop equals total cost', breakBad.length === 0, breakBad.length ? `bad: ${breakBad.slice(0, 3).map((r) => r.slug).join(', ')}` : '');
 
 // --- screenshots (gate: screenshots) ---
 const shots = readdirSync(join(out, 'screenshots')).filter((f) => !f.startsWith('.')).sort();
