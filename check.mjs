@@ -1,7 +1,11 @@
 // Independent validation for this entry (Node stdlib only).
-// Usage from entry/:  node check.mjs [out-dir] [snapshot.json]
+// Usage from radar4/:  node check.mjs [out-dir] [snapshot.json]
 // Checks the sealed gate's seven rows plus the model's own consistency gates
-// (Spearman TVL vs value_score < 0.9, odds/EV tracking, farm economics, dossier match).
+// (Spearman TVL vs value_score < 0.9 and <= 0.85 for radar-4, odds/EV tracking,
+// farm economics, dossier match) and radar-4's recomputation gates: the
+// winsorized log-shrunk peer fit, TVL scale, category capture, damped growth
+// and age-curved odds are all recomputed here from the snapshot and must
+// reproduce every row's implied value and odds exactly.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildDossier } from './vendor/makefun-board.ts';
@@ -67,6 +71,7 @@ check('board.json <= 8 MiB', statSync(join(out, 'board.json')).size <= 8 * 1024 
 // --- model consistency gates (the entry's own bar, stricter than the sealed gate) ---
 const spTVL = spearman(rows.map((r) => r.tvl_usd), rows.map((r) => r.value_score));
 check('Spearman TVL rank vs value_score rank < 0.9', spTVL < 0.9, spTVL.toFixed(4));
+check('Spearman TVL vs value_score <= 0.85 (radar-4 margin over radar-3 0.8720)', spTVL <= 0.85, spTVL.toFixed(4));
 const spOdds = spearman(rows.map((r) => r.launch_odds), rows.map((r) => r.value_score));
 check('Spearman launch_odds vs value_score >= 0.3', spOdds >= 0.3, spOdds.toFixed(4));
 const spEV = spearman(rows.map((r) => r.expected_value_usd), rows.map((r) => r.value_score));
@@ -133,8 +138,8 @@ const bandBad = rows.filter((r) => {
   return r.predicted_mcap_low_usd !== Math.round(r.predicted_mcap_usd * want[0]) || r.predicted_mcap_high_usd !== Math.round(r.predicted_mcap_usd * want[1]);
 });
 check('predicted band widens as peer evidence thins', bandBad.length === 0, bandBad.length ? `bad: ${bandBad.slice(0, 3).map((r) => r.slug).join(', ')}` : 'tiers 8+/3-7/1-2/0 peers');
-const specBad = rows.filter((r) => !(r.evidence_chain.length >= 5) || !(r.risks.length >= 2 && r.risks.length <= 4) || r.risks.some((x) => x.length < 40) || !r.driver_tag || r.driver_tag.length > 40);
-check('every row: 5+ specific reasons, 2-4 risks, driver tag', specBad.length === 0, specBad.length ? `bad: ${specBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows`);
+const specBad = rows.filter((r) => !(r.evidence_chain.length >= 6) || !(r.risks.length >= 2 && r.risks.length <= 4) || r.risks.some((x) => x.length < 40) || !r.driver_tag || r.driver_tag.length > 40);
+check('every row: 6+ specific reasons, 2-4 risks, driver tag', specBad.length === 0, specBad.length ? `bad: ${specBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows`);
 check('evidence chains are all distinct', new Set(rows.map((r) => r.evidence_chain.join('|'))).size === rows.length, `${new Set(rows.map((r) => r.evidence_chain.join('|'))).size} distinct`);
 const sensBad = rows.filter((r) => !(r.sensitivity.growth_up_rank >= 1 && r.sensitivity.growth_up_rank <= rows.length && r.sensitivity.growth_down_rank >= 1 && r.sensitivity.growth_down_rank <= rows.length) || r.sensitivity.growth_up_rank > r.rank || r.sensitivity.growth_down_rank < r.rank);
 check('sensitivity ranks in range and monotone', sensBad.length === 0, sensBad.length ? `bad: ${sensBad.slice(0, 3).map((r) => r.slug).join(', ')}` : '');
@@ -145,6 +150,151 @@ const peerBad = rows.filter((r) => r.peers.some((pe) => {
 check('named peers match snapshot live ratios', peerBad.length === 0, peerBad.length ? `bad: ${peerBad.slice(0, 3).map((r) => r.slug).join(', ')}` : '');
 const breakBad = rows.filter((r) => r.farm_plan.break_even_airdrop_usd !== r.farm_plan.total_cost_usd);
 check('break-even airdrop equals total cost', breakBad.length === 0, breakBad.length ? `bad: ${breakBad.slice(0, 3).map((r) => r.slug).join(', ')}` : '');
+
+// --- radar-4 recomputation gates: refit the model here, from the snapshot ---
+const M = radarData.model;
+const round4 = (n) => Math.round(n * 1e4) / 1e4;
+const CAPTURE = { 'Risk Curators': 0.55, 'Onchain Capital Allocator': 0.7, 'Liquidity Manager': 0.7 };
+const captureOf = (cat) => CAPTURE[cat ?? ''] ?? 1;
+const livePeers = snap.protocols.filter((x) => x.mcap_usd !== null && x.mcap_usd > 0 && x.tvl_usd > 0 && x.category !== 'CEX');
+const globalMult = round4(median(livePeers.map((x) => x.mcap_usd / x.tvl_usd)));
+const fitByCat = new Map();
+{
+  const byCat = new Map();
+  for (const x of livePeers) {
+    const k = x.category ?? 'Other';
+    if (!byCat.has(k)) byCat.set(k, []);
+    byCat.get(k).push(x);
+  }
+  for (const [k, members] of byCat) {
+    const ratios = members.map((x) => x.mcap_usd / x.tvl_usd);
+    const rawMedian = median(ratios);
+    const winsMedian = median(ratios.map((r) => Math.min(M.peer_winsor_high, Math.max(M.peer_winsor_low, r))));
+    const w = members.length / (members.length + M.peer_shrink_k);
+    const multiple = round4(Math.min(M.peer_cap_high, Math.max(M.peer_cap_low, Math.exp(w * Math.log(winsMedian) + (1 - w) * Math.log(globalMult)))));
+    const totalMcap = members.reduce((s, x) => s + x.mcap_usd, 0);
+    const topShare = round4(Math.max(...members.map((x) => x.mcap_usd)) / totalMcap);
+    fitByCat.set(k, { multiple, n: members.length, rawMedian: round4(rawMedian), winsMedian: round4(winsMedian), topShare });
+  }
+}
+const fitOf = (cat) => fitByCat.get(cat ?? 'Other') ?? { multiple: globalMult, n: 0, rawMedian: globalMult, winsMedian: globalMult, topShare: 0 };
+const ageOf = (x) => {
+  if (!x.listed_at) return null;
+  const d = Math.floor((Date.parse(snap.as_of + 'T00:00:00Z') - Date.parse(x.listed_at + 'T00:00:00Z')) / 86400000);
+  return Number.isFinite(d) ? Math.max(0, d) : null;
+};
+const growthMultOf = (x, deltaPp = 0) => {
+  const raw = Math.min(M.growth_cap, Math.max(M.growth_floor, (x.change_7d ?? 0) + deltaPp));
+  const eff = raw * (x.tvl_usd / (x.tvl_usd + M.growth_damping_usd));
+  return { raw, eff, mult: 1 + (eff / 100) * M.growth_weight };
+};
+const factorsOf = (x) => {
+  const fit = fitOf(x.category);
+  const age = ageOf(x);
+  const ageM = age ?? M.unknown_age_days;
+  const maturity = M.maturity_floor + (Math.min(Math.max(ageM, 0), M.maturity_days) / M.maturity_days) * M.maturity_range;
+  const chain = Math.min(M.chain_cap, 1 + M.chain_weight * Math.log(Math.max(1, x.chains.length)));
+  const scale = Math.min(M.scale_max, Math.max(M.scale_min, Math.pow(Math.max(1, x.tvl_usd) / M.scale_ref_usd, -M.scale_exponent)));
+  const growth = growthMultOf(x);
+  return { fit, age, maturity, chain, scale, capture: captureOf(x.category), growth };
+};
+const impliedOfCheck = (x, peerMultiple, growthMult) => {
+  const f = factorsOf(x);
+  return Math.max(1, Math.round(x.tvl_usd * peerMultiple * f.scale * f.capture * growthMult * f.maturity * f.chain));
+};
+const impliedBad = rows.filter((r) => {
+  const x = snapBySlug.get(r.slug);
+  return impliedOfCheck(x, fitOf(x.category).multiple, growthMultOf(x).mult) !== r.implied_value_usd;
+});
+check('implied values recompute exactly (peer x scale x capture x growth x maturity x chain)', impliedBad.length === 0, impliedBad.length ? `bad: ${impliedBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows`);
+const fitBad = rows.filter((r) => {
+  const f = fitOf(r.category);
+  return Math.abs(r.model.peer_multiple - f.multiple) > 0.00011 || r.model.peer_n !== f.n;
+});
+check('peer multiples match winsorized log-shrink refit', fitBad.length === 0, fitBad.length ? `bad: ${fitBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `global ${globalMult}x`);
+const catMultBad = (radarData.category_multiples ?? []).filter((c) => {
+  const f = fitByCat.get(c.category);
+  return !f || Math.abs(c.raw_median - f.rawMedian) > 0.00011 || Math.abs(c.winsorized_median - f.winsMedian) > 0.00011 || Math.abs(c.multiple - f.multiple) > 0.00011 || Math.abs(c.top_peer_share - f.topShare) > 0.00011;
+});
+check('category multiples table matches refit (raw/winsorized/fitted/top share)', catMultBad.length === 0, catMultBad.length ? `bad: ${catMultBad.slice(0, 3).map((c) => c.category).join(', ')}` : `${(radarData.category_multiples ?? []).length} categories`);
+const factorBad = rows.filter((r) => {
+  const x = snapBySlug.get(r.slug);
+  const f = factorsOf(x);
+  return (
+    Math.abs(r.model.scale_multiplier - round4(f.scale)) > 0.00011 ||
+    r.model.capture_multiplier !== f.capture ||
+    Math.abs(r.model.growth_multiplier - round4(f.growth.mult)) > 0.00011 ||
+    Math.abs(r.model.growth_pct - round4(f.growth.eff)) > 0.00011 ||
+    Math.abs(r.model.growth_raw_pct - round4(f.growth.raw)) > 0.00011 ||
+    Math.abs(r.model.maturity_multiplier - round4(f.maturity)) > 0.00011 ||
+    Math.abs(r.model.chain_multiplier - round4(f.chain)) > 0.00011
+  );
+});
+check('stored factors match recomputation (scale/capture/damped growth/maturity/chain)', factorBad.length === 0, factorBad.length ? `bad: ${factorBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows`);
+const ageFactorOf = (age) => (age === null ? 0.97 : age < 90 ? 0.88 : age <= 730 ? 1 : age <= 1095 ? 0.96 : Math.max(0.82, 1 - ((age - 1095) / 365) * 0.04));
+const oddsBad = rows.filter((r) => {
+  const x = snapBySlug.get(r.slug);
+  const tilt = Math.min(0.03, Math.max(-0.015, (Math.min(60, Math.max(-30, x.change_7d ?? 0)) / 100) * 0.05));
+  const want = round4(Math.min(0.95, Math.max(0.05, (0.06 + 0.8 / (1 + Math.exp(-(r.value_score - 52) / 16)) + tilt) * ageFactorOf(ageOf(x)))));
+  return Math.abs(want - r.launch_odds) > 0.00011;
+});
+check('launch odds match age-curved logistic recomputation', oddsBad.length === 0, oddsBad.length ? `bad: ${oddsBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows`);
+const rankUnderCheck = (implied, slug) => rows.filter((r) => r.slug !== slug && (r.implied_value_usd > implied || (r.implied_value_usd === implied && r.slug < slug))).length + 1;
+const sens4Bad = rows.filter((r) => {
+  const x = snapBySlug.get(r.slug);
+  const up = rankUnderCheck(impliedOfCheck(x, fitOf(x.category).multiple, growthMultOf(x, 20).mult), r.slug);
+  const down = rankUnderCheck(impliedOfCheck(x, fitOf(x.category).multiple, growthMultOf(x, -20).mult), r.slug);
+  const glob = rankUnderCheck(impliedOfCheck(x, globalMult, growthMultOf(x).mult), r.slug);
+  const f = factorsOf(x);
+  const product = f.fit.multiple * f.scale * f.capture * f.growth.mult * f.maturity * f.chain;
+  const wantTvlGap = r.rank === 1 ? 0 : Math.round(r.sensitivity.gap_up_usd / product);
+  return up !== r.sensitivity.growth_up_rank || down !== r.sensitivity.growth_down_rank || glob !== r.sensitivity.peer_global_rank || Math.abs(wantTvlGap - r.sensitivity.tvl_gap_up_usd) > 2;
+});
+check('sensitivity ranks + TVL gap + global-multiple counterfactual recompute', sens4Bad.length === 0, sens4Bad.length ? `bad: ${sens4Bad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows`);
+const tierBad = rows.filter((r) => {
+  const want = r.model.peer_n >= 8 ? '8+ peers' : r.model.peer_n >= 3 ? '3-7 peers' : r.model.peer_n >= 1 ? '1-2 peers' : 'no peers';
+  return r.peer_tier !== want;
+});
+check('peer tier labels match peer counts', tierBad.length === 0, tierBad.length ? `bad: ${tierBad.slice(0, 3).map((r) => r.slug).join(', ')}` : '');
+const mechBad = rows.filter(
+  (r) =>
+    !r.evidence_chain.some((e) => e.startsWith('Mechanism:')) ||
+    !r.evidence_chain.some((e) => e.startsWith('Category context:')) ||
+    !r.evidence_chain.some((e) => e.startsWith('Movement:') && e.includes('global median multiple')) ||
+    !r.evidence_chain.some((e) => e.startsWith('Farm honesty:') && e.includes('break-even airdrop')),
+);
+check('every row: mechanism + category-context + movement-counterfactual + farm-honesty lines', mechBad.length === 0, mechBad.length ? `bad: ${mechBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.length} rows x ${rows[0].evidence_chain.length} lines`);
+const allLines = rows.flatMap((r) => r.evidence_chain);
+const digitLines = allLines.filter((e) => /\d/.test(e)).length;
+check('evidence lines carry figures (>=95% contain a digit)', digitLines / allLines.length >= 0.95, `${digitLines}/${allLines.length} lines`);
+const riskDigitBad = rows.filter((r) => r.risks.some((x) => !/\d/.test(x)));
+check('every risk carries a computed figure', riskDigitBad.length === 0, riskDigitBad.length ? `bad: ${riskDigitBad.slice(0, 3).map((r) => r.slug).join(', ')}` : `${rows.reduce((s, r) => s + r.risks.length, 0)} risks`);
+const reasonOf = (x) => {
+  const c = x.category ?? '';
+  if (c === 'CEX') return 'Centralized exchanges (CEX)';
+  if (c === 'Liquid Staking') return 'Liquid staking products';
+  if (c === 'Bridge' || c === 'Canonical Bridge') return 'Bridges';
+  if (c === 'Liquid Restaking' || c === 'Restaked BTC') return 'Restaking products';
+  if (VER.test(x.name)) return 'Versioned pools of another protocol';
+  if (WRAP.test(x.name)) return 'Wrapped or staked products';
+  return 'Other set-aside products';
+};
+const wantBuckets = new Map();
+for (const x of snap.protocols.filter(isPre)) {
+  if (slugs.has(x.slug)) continue;
+  wantBuckets.set(reasonOf(x), (wantBuckets.get(reasonOf(x)) ?? 0) + 1);
+}
+const bucketBad =
+  (radarData.excluded ?? []).length !== wantBuckets.size ||
+  (radarData.excluded ?? []).some((b) => wantBuckets.get(b.reason) !== b.count) ||
+  snap.watchlist.some((s) => !slugs.has(s));
+check('set-aside buckets recompute by reason; no watchlist slug set aside', !bucketBad, `${wantBuckets.size} buckets, ${excludedSum} set aside`);
+const dashText = dashFiles.map((f) => readFileSync(join(out, 'dashboard', f), 'utf8')).join('\n');
+check(
+  'dashboard ships top picks + slope chart + capture-aware recomputation',
+  dashText.includes('Top picks') && dashText.includes('TVL rank to value rank') && dashText.includes('capture_multiplier') && dashText.includes('growth_damping_usd'),
+  '',
+);
 
 // --- screenshots (gate: screenshots) ---
 const shots = readdirSync(join(out, 'screenshots')).filter((f) => !f.startsWith('.')).sort();

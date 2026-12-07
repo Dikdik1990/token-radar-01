@@ -1,4 +1,4 @@
-// token-radar-01 entry (radar-3) — Node 22, standard library only.
+// token-radar-01 entry (radar-4) — Node 22, standard library only.
 //
 // Reads the sealed snapshot, scores every pre-token protocol with the
 // model in lib/model.ts, and writes the ranked board, the dashboard data,
