@@ -1,7 +1,7 @@
 /* Token Radar's plain theme. The palette values, two radii and two families are the
-   whole style; everything else is spacing, a hairline and a type step. radar-3 adds
-   the movers strip, rank deltas, the factor waterfall, the predicted-band strip and
-   the risks list, all in the same palette. */
+   whole style; everything else is spacing, a hairline and a type step. radar-4 adds
+   the top-picks hero, peer-evidence badges and the TVL-to-value slope chart in the
+   same palette as the movers strip, rank deltas, waterfall, band strip and risks. */
 :root {
   --canvas: #f2f5f3;
   --surface: #ffffff;
@@ -68,6 +68,33 @@ a { color: var(--accent); }
 .fact b { font-family: var(--font-num); font-size: 14px; font-weight: 500; }
 .fact span { color: var(--muted); font-size: 13px; }
 
+.picks { padding: 10px var(--step-5); margin-bottom: 10px; }
+.picks-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--step-3); margin-top: var(--step-2); }
+.pick-card {
+  display: grid; gap: 4px; align-content: start; text-align: left; border: 1px solid var(--border);
+  border-radius: var(--radius-control); background: var(--surface); padding: var(--step-3);
+}
+.pick-card:hover { background: var(--canvas); }
+.pick-rank { font-family: var(--font-num); font-size: 11px; color: var(--accent); font-weight: 600; }
+.pick-name { font-size: 15px; font-weight: 600; line-height: 1.25; }
+.pick-meta { font-family: var(--font-num); font-size: 11px; color: var(--muted); line-height: 1.5; }
+.pick-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.badge {
+  display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  background: var(--accent-soft); color: #0b5c44; white-space: nowrap;
+}
+.badge.strong { background: #0f7a5a; color: #ffffff; }
+.badge.weak { background: var(--amber-soft); color: var(--amber); }
+.pick-mech { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.slope { padding: 10px var(--step-5); margin-bottom: 10px; }
+.slope-wrap { margin-top: var(--step-2); overflow-x: auto; }
+.slope-wrap svg { width: 720px; max-width: 100%; min-width: 620px; height: auto; display: block; }
+.slope-axis { font-family: var(--font-num); font-size: 11px; fill: var(--muted); }
+.slope-label { font-family: var(--font-num); font-size: 10px; fill: var(--muted); }
+.slope-up { stroke: var(--accent); fill: var(--accent); stroke-width: 1.4; opacity: 0.75; }
+.slope-down { stroke: var(--negative); fill: var(--negative); stroke-width: 1.4; opacity: 0.75; }
+.slope-flat { stroke: var(--muted); fill: var(--muted); stroke-width: 1.2; opacity: 0.6; }
+
 .movers { padding: 10px var(--step-5); margin-bottom: 10px; }
 .movers-head { display: flex; align-items: baseline; gap: var(--step-4); flex-wrap: wrap; }
 .movers-head .sub { max-width: 78ch; }
@@ -108,13 +135,13 @@ a { color: var(--accent); }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; table-layout: fixed; }
 .board-table th:nth-child(1), .board-table td:nth-child(1) { width: 66px; }
-.board-table th:nth-child(2), .board-table td:nth-child(2) { width: 336px; }
+.board-table th:nth-child(2), .board-table td:nth-child(2) { width: 384px; }
 .board-table th:nth-child(3), .board-table td:nth-child(3) { width: 86px; }
 .board-table th:nth-child(4), .board-table td:nth-child(4) { width: 88px; }
 .board-table th:nth-child(5), .board-table td:nth-child(5) { width: 106px; }
 .board-table th:nth-child(6), .board-table td:nth-child(6) { width: 66px; }
-.board-table th:nth-child(7), .board-table td:nth-child(7) { width: 196px; }
-.board-table th:nth-child(8), .board-table td:nth-child(8) { width: 156px; }
+.board-table th:nth-child(7), .board-table td:nth-child(7) { width: 176px; }
+.board-table th:nth-child(8), .board-table td:nth-child(8) { width: 128px; }
 .board-table th:nth-child(9), .board-table td:nth-child(9) { width: 54px; }
 .board-table th:nth-child(10), .board-table td:nth-child(10) { width: 108px; }
 .live-table th:nth-child(1), .live-table td:nth-child(1) { width: 340px; }
@@ -224,6 +251,7 @@ tr.cat-head td {
 @media (max-width: 980px) {
   .detail-grid { grid-template-columns: 1fr; }
   .movers-grid { grid-template-columns: 1fr; }
+  .picks-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 900px) {
   .shell { padding: var(--step-4); }
